@@ -46,9 +46,9 @@ export async function getEquipmentTypesBySection(section) {
 
 /**
  * Unit counts for one equipment type via count() aggregations — 1 billed
- * read per aggregation regardless of how many unit documents match.
- * Pass includeTotal: false when the total is already known (totals only
- * change when units are added/removed, never on checkout).
+ * read per 1,000 matching index entries. Totals normally come from the type
+ * doc's totalUnits, so pass includeTotal: true only for a type doc that
+ * predates the totalUnits backfill.
  */
 export async function getUnitCounts(typeId, includeTotal) {
   const units = collection(db, 'equipmentUnits');

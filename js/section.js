@@ -5,6 +5,7 @@ import { getEquipmentTypesBySection } from './firestore.js?v=10';
 import {
   esc,
   loadTypesFromSession,
+  isActiveType,
   countsHtml,
   createCountPool,
 } from './ui-common.js?v=10';
@@ -27,13 +28,15 @@ if (!titleEl || !statusEl || !listEl) {
 const section = new URLSearchParams(window.location.search).get('section');
 
 const state = {
-  types: [],     // this section's equipmentTypes only
+  types: [],     // this section's non-deleted equipmentTypes only
+  byId: new Map(),
   resolved: 0,   // how many count lookups have finished (success or error)
   sorted: false,
 };
 
 const pool = createCountPool({
   onResult: onCounts,
+  getTotal: (typeId) => state.byId.get(typeId)?.totalUnits,
 });
 
 // ── Auth guard ──
@@ -81,6 +84,10 @@ async function init() {
       return;
     }
   }
+
+  // The session handoff is already filtered; the fetch fallback is not.
+  state.types = state.types.filter(isActiveType);
+  state.byId = new Map(state.types.map((t) => [t.id, t]));
 
   statusEl.hidden = true;
 
