@@ -145,6 +145,46 @@ export async function getTeacherNameByRoom(roomNumber) {
   return snap.docs[0].data().displayName || null;
 }
 
+/**
+ * Queue an activityLog entry on an existing transaction or write batch, so
+ * the log entry commits atomically with the change it describes — if the
+ * change fails or is retried, so is the log entry; there is never a log row
+ * for something that didn't happen, or a change with no log row.
+ *
+ * `writer` is the Transaction from runTransaction() or a WriteBatch from
+ * writeBatch(); both expose the same set(ref, data). Nothing is written
+ * until the caller commits.
+ *
+ * `action` is "<targetType>.<verb>", e.g. "checkout.created".
+ * Returns the new entry's DocumentReference.
+ */
+export function logActivity(writer, {
+  action,
+  actorUid,
+  actorName,
+  targetType,
+  targetId,
+  targetName,
+  details,
+}) {
+  if (!action || !actorUid || !targetType || !targetId) {
+    // Throwing here aborts the surrounding transaction/batch before commit.
+    throw new Error('logActivity requires action, actorUid, targetType and targetId.');
+  }
+  const ref = doc(collection(db, 'activityLog'));
+  writer.set(ref, {
+    action,
+    actorUid,
+    actorName: actorName || null,
+    targetType,
+    targetId,
+    targetName: targetName || null,
+    details: details || {},
+    createdAt: serverTimestamp(),
+  });
+  return ref;
+}
+
 export const NOT_ENOUGH_UNITS_MSG =
   'Not enough units available, please try a lower quantity';
 
@@ -294,6 +334,21 @@ export async function checkoutEquipment({
         checkoutId: checkoutRef.id,
       });
     }
+
+    logActivity(tx, {
+      action: 'checkout.created',
+      actorUid: uid,
+      actorName: teacherName,
+      targetType: 'checkout',
+      targetId: checkoutRef.id,
+      targetName: typeName,
+      details: {
+        equipmentTypeId: typeId,
+        quantity,
+        unitIds: chosen.map((s) => s.id),
+        expectedReturnDate: Timestamp.fromDate(expectedReturnDate),
+      },
+    });
 
     return {
       checkoutId: checkoutRef.id,
