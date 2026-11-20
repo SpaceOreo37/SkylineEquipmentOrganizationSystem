@@ -371,9 +371,13 @@ export async function checkoutEquipment({
  * return the same checkout: Firestore retries the loser's transaction, which
  * then sees the winner's write and re-evaluates against the fresh data.
  *
+ * Logs "checkout.returned" (all units back) or "checkout.partiallyReturned"
+ * to activityLog in the same transaction. actorUid/actorName are whoever is
+ * performing the return (the signed-in user), not necessarily the borrower.
+ *
  * Returns { fullyReturned, returned }.
  */
-export async function returnEquipment({ checkoutId, quantity, returnNotes }) {
+export async function returnEquipment({ checkoutId, quantity, returnNotes, actorUid, actorName }) {
   const checkoutRef = doc(db, 'checkouts', checkoutId);
 
   return runTransaction(db, async (tx) => {
@@ -412,6 +416,22 @@ export async function returnEquipment({ checkoutId, quantity, returnNotes }) {
     if (fullyReturned) update.returnedDate = serverTimestamp();
     if (returnNotes) update.returnNotes = returnNotes;
     tx.update(checkoutRef, update);
+
+    logActivity(tx, {
+      action: fullyReturned ? 'checkout.returned' : 'checkout.partiallyReturned',
+      actorUid,
+      actorName,
+      targetType: 'checkout',
+      targetId: checkoutId,
+      targetName: checkout.equipmentTypeName,
+      details: {
+        equipmentTypeId: checkout.equipmentTypeId,
+        quantity: idsToReturn.length,
+        unitIds: idsToReturn,
+        remaining: allUnitIds.length - returnedUnitIds.length,
+        returnNotes: returnNotes || null,
+      },
+    });
 
     return { fullyReturned, returned: idsToReturn.length };
   });

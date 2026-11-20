@@ -320,6 +320,8 @@ myEl.addEventListener('submit', async (e) => {
       checkoutId: id,
       quantity,
       returnNotes: ui.notes.trim(),
+      actorUid: state.uid,
+      actorName: state.teacherName,
     });
     // Close the form and let the live listener refresh the card: the
     // transaction's write fires onSnapshot, which re-renders with the
