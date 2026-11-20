@@ -1,14 +1,14 @@
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js';
-import { auth } from './firebase-init.js?v=10';
-import { signOut } from './auth.js?v=10';
-import { getEquipmentTypesBySection } from './firestore.js?v=10';
+import { auth } from './firebase-init.js?v=11';
+import { signOut } from './auth.js?v=11';
+import { getEquipmentTypesBySection } from './firestore.js?v=11';
 import {
   esc,
   loadTypesFromSession,
   isActiveType,
   countsHtml,
   createCountPool,
-} from './ui-common.js?v=10';
+} from './ui-common.js?v=11';
 
 const titleEl = document.getElementById('section-title');
 const statusEl = document.getElementById('section-status');

@@ -1,6 +1,6 @@
 // Shared UI helpers for the inventory pages: HTML escaping, toasts,
 // section accent colors, the availability cache, and the lazy count pool.
-import { getUnitCounts, getUserProfile } from './firestore.js?v=10';
+import { getUnitCounts, getUserProfile } from './firestore.js?v=11';
 
 export function esc(value) {
   return String(value ?? '')
