@@ -1,8 +1,8 @@
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js';
-import { auth } from './firebase-init.js?v=10';
-import { signOut } from './auth.js?v=10';
-import { subscribeActiveCheckouts, returnEquipment } from './firestore.js?v=10';
-import { esc, showToast, readProfileFromSession, invalidateCachedAvail } from './ui-common.js?v=10';
+import { auth } from './firebase-init.js?v=11';
+import { signOut } from './auth.js?v=11';
+import { subscribeActiveCheckouts, returnEquipment } from './firestore.js?v=11';
+import { esc, showToast, readProfileFromSession, invalidateCachedAvail } from './ui-common.js?v=11';
 
 const statusEl = document.getElementById('dashboard-status');
 const myEl = document.getElementById('my-checkouts');
@@ -320,6 +320,8 @@ myEl.addEventListener('submit', async (e) => {
       checkoutId: id,
       quantity,
       returnNotes: ui.notes.trim(),
+      actorUid: state.uid,
+      actorName: state.teacherName,
     });
     // Close the form and let the live listener refresh the card: the
     // transaction's write fires onSnapshot, which re-renders with the

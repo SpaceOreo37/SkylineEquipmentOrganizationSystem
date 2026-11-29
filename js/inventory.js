@@ -1,15 +1,16 @@
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js';
-import { auth } from './firebase-init.js?v=10';
-import { signOut } from './auth.js?v=10';
-import { subscribeEquipmentTypes } from './firestore.js?v=10';
+import { auth } from './firebase-init.js?v=11';
+import { signOut } from './auth.js?v=11';
+import { subscribeEquipmentTypes } from './firestore.js?v=11';
 import {
   esc,
   showToast,
   sectionAccent,
   saveTypesToSession,
+  isActiveType,
   countsHtml,
   createCountPool,
-} from './ui-common.js?v=10';
+} from './ui-common.js?v=11';
 
 const contentEl = document.getElementById('content');
 const statusEl = document.getElementById('inventory-status');
@@ -31,13 +32,15 @@ if (!contentEl || !statusEl || !searchInput) {
 const MAX_SEARCH_RESULTS = 50;
 
 const state = {
-  types: [],   // all equipmentTypes, in memory for the whole session
+  types: [],   // all non-deleted equipmentTypes, in memory for the whole session
+  byId: new Map(),
   loaded: false,
   query: '',
 };
 
 const pool = createCountPool({
   onResult: patchRowCounts,
+  getTotal: (typeId) => state.byId.get(typeId)?.totalUnits,
   isStillNeeded: (typeId) =>
     Boolean(contentEl.querySelector(`[data-type-id="${CSS.escape(typeId)}"]`)),
 });
@@ -63,9 +66,13 @@ document.getElementById('sign-out-btn').addEventListener('click', async () => {
 
 // ── Live equipmentTypes ──
 function onTypesUpdate(types) {
-  state.types = types;
+  // Soft-deleted types are filtered here, client-side: a deletedAt == null
+  // query would drop docs that predate the backfill and need a composite
+  // index with orderBy('name'), and deleted types are few.
+  state.types = types.filter(isActiveType);
+  state.byId = new Map(state.types.map((t) => [t.id, t]));
   state.loaded = true;
-  saveTypesToSession(types); // hand-off so section pages never re-fetch
+  saveTypesToSession(state.types); // hand-off so section/checkout pages never re-fetch
   statusEl.hidden = true;
   render();
 }

@@ -1,6 +1,6 @@
 // Shared UI helpers for the inventory pages: HTML escaping, toasts,
-// section accent colors, count caches, and the lazy count-fetch pool.
-import { getUnitCounts, getUserProfile } from './firestore.js?v=10';
+// section accent colors, the availability cache, and the lazy count pool.
+import { getUnitCounts, getUserProfile } from './firestore.js?v=11';
 
 export function esc(value) {
   return String(value ?? '')
@@ -66,12 +66,24 @@ export async function loadProfile(user) {
   return profile;
 }
 
+// ── Soft delete ──
+/**
+ * False once a type has been soft-deleted (deletedAt set). A missing field
+ * (doc not yet backfilled) counts as not deleted.
+ */
+export function isActiveType(type) {
+  return type.deletedAt == null;
+}
+
 // ── equipmentTypes handoff between pages (sessionStorage) ──
-const TYPES_KEY = 'eos:types:v1';
+// v2: entries now carry totalUnits; a v1 entry left over from before the
+// upgrade is ignored and the section page falls back to a fetch.
+const TYPES_KEY = 'eos:types:v2';
 
 export function saveTypesToSession(types) {
   try {
-    const slim = types.map(({ id, name, section, category }) => ({ id, name, section, category }));
+    const slim = types.map(({ id, name, section, category, totalUnits }) =>
+      ({ id, name, section, category, totalUnits }));
     sessionStorage.setItem(TYPES_KEY, JSON.stringify({ savedAt: Date.now(), types: slim }));
   } catch { /* storage unavailable — section page falls back to a fetch */ }
 }
@@ -84,34 +96,9 @@ export function loadTypesFromSession() {
   return null;
 }
 
-// ── Total-unit cache (localStorage, 24h TTL) ──
-// Totals only change when units are added/removed, never on checkout.
-const TOTALS_KEY = 'eos:typeTotals:v1';
-const TOTALS_TTL_MS = 24 * 60 * 60 * 1000;
-const totalsMap = loadTotals();
-let totalsSaveTimer = null;
-
-function loadTotals() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(TOTALS_KEY));
-    if (raw && Date.now() - raw.savedAt < TOTALS_TTL_MS) {
-      return new Map(Object.entries(raw.totals));
-    }
-  } catch { /* corrupt or absent — start fresh */ }
-  return new Map();
-}
-
-function saveTotalsSoon() {
-  clearTimeout(totalsSaveTimer);
-  totalsSaveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(
-        TOTALS_KEY,
-        JSON.stringify({ savedAt: Date.now(), totals: Object.fromEntries(totalsMap) })
-      );
-    } catch { /* storage full — totals just re-fetch next session */ }
-  }, 1000);
-}
+// The old 24h localStorage cache of per-type totals is gone — totals now
+// come from each type doc's totalUnits. Clear the leftover entry.
+try { localStorage.removeItem('eos:typeTotals:v1'); } catch { /* fine */ }
 
 // ── Availability cache (sessionStorage, 5 min TTL) ──
 // Keeps back-and-forth navigation between pages from re-spending reads,
@@ -159,30 +146,50 @@ export function countsHtml(counts) {
 }
 
 /**
- * Lazy count loader with a small concurrency pool. Checks the availability
- * and totals caches first; only cache misses hit Firestore (via count()
- * aggregations, 1 read each). onResult(typeId, counts) fires for every
+ * Lazy availability loader with a small concurrency pool. Totals are not
+ * fetched: getTotal(typeId) supplies them from the type doc's totalUnits.
+ * Only a type doc that predates the totalUnits backfill falls back to a
+ * total count() query. Availability comes from the 5-minute cache or one
+ * count() aggregation (1 read). onResult(typeId, counts) fires for every
  * resolution, including cache hits and errors ({ error: true }).
  * isStillNeeded(typeId) lets the page drop queued work that scrolled away.
  */
-export function createCountPool({ onResult, isStillNeeded = () => true, concurrency = 6 }) {
-  const results = new Map(); // typeId -> { available, total } | { error: true }
+export function createCountPool({
+  onResult,
+  getTotal = () => undefined,
+  isStillNeeded = () => true,
+  concurrency = 6,
+}) {
+  // typeId -> { available, fetchedTotal? } | { error: true }. The total is
+  // looked up on every get(), so a live totalUnits change shows on the next
+  // render without re-fetching anything.
+  const results = new Map();
   const inflight = new Set();
   const queue = [];
   let active = 0;
 
+  const knownTotal = (typeId) => {
+    const t = getTotal(typeId);
+    return typeof t === 'number' ? t : undefined;
+  };
+
+  function get(typeId) {
+    const r = results.get(typeId);
+    if (!r || r.error) return r;
+    return { available: r.available, total: knownTotal(typeId) ?? r.fetchedTotal };
+  }
+
   function request(typeId) {
     if (results.has(typeId) && !results.get(typeId).error) {
-      onResult(typeId, results.get(typeId));
+      onResult(typeId, get(typeId));
       return;
     }
     if (inflight.has(typeId)) return;
 
     const cachedAvail = getCachedAvail(typeId);
-    const cachedTotal = totalsMap.get(typeId);
-    if (cachedAvail !== undefined && cachedTotal !== undefined) {
-      results.set(typeId, { available: cachedAvail, total: cachedTotal });
-      onResult(typeId, results.get(typeId));
+    if (cachedAvail !== undefined && knownTotal(typeId) !== undefined) {
+      results.set(typeId, { available: cachedAvail });
+      onResult(typeId, get(typeId));
       return;
     }
 
@@ -214,21 +221,15 @@ export function createCountPool({ onResult, isStillNeeded = () => true, concurre
 
   async function fetchOne(typeId) {
     try {
-      const knownTotal = totalsMap.get(typeId);
-      const res = await getUnitCounts(typeId, knownTotal === undefined);
-      const total = knownTotal !== undefined ? knownTotal : res.total;
-      if (res.total !== undefined) {
-        totalsMap.set(typeId, res.total);
-        saveTotalsSoon();
-      }
+      const res = await getUnitCounts(typeId, knownTotal(typeId) === undefined);
       setCachedAvail(typeId, res.available);
-      results.set(typeId, { available: res.available, total });
+      results.set(typeId, { available: res.available, fetchedTotal: res.total });
     } catch (err) {
       console.warn(`Count query failed for type ${typeId}:`, err);
       results.set(typeId, { error: true });
     }
-    onResult(typeId, results.get(typeId));
+    onResult(typeId, get(typeId));
   }
 
-  return { request, retry, get: (typeId) => results.get(typeId) };
+  return { request, retry, get };
 }

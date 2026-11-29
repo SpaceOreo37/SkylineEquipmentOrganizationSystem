@@ -8,6 +8,11 @@
  *   we only write the difference between the expected unit count and what is
  *   already in Firestore, so a partially-failed run is topped up on the next
  *   run instead of being skipped or duplicated.
+ * - Schema fields: new equipmentTypes are created with deletedAt: null,
+ *   deletedBy: null and totalUnits: 0. After units are written, every type
+ *   that received new units gets totalUnits = (existing units with that
+ *   typeId) + (units just written). Types that received nothing are left
+ *   alone — scripts/backfill_type_fields.js reconciles those.
  *
  * Existing documents are discovered with paginated, projected scans: each page
  * is an independent request with a timeout and retries, and progress is logged
@@ -141,13 +146,15 @@ async function scanCollection(collectionName, fields, onDoc) {
   return scanned;
 }
 
-async function commitBatches(collectionName, writes) {
-  // writes: array of { ref, data }
+async function commitBatches(collectionName, writes, { update = false } = {}) {
+  // writes: array of { ref, data }. update: true merges into existing docs
+  // (batch.update) instead of creating/overwriting them (batch.set).
   const totalBatches = Math.ceil(writes.length / BATCH_SIZE);
   for (let i = 0; i < writes.length; i += BATCH_SIZE) {
     const batch = db.batch();
     for (const { ref, data } of writes.slice(i, i + BATCH_SIZE)) {
-      batch.set(ref, data);
+      if (update) batch.update(ref, data);
+      else batch.set(ref, data);
     }
     await batch.commit();
     console.log(
@@ -186,7 +193,13 @@ async function main() {
       typeIdByName.set(t.name, ref.id);
       typeWrites.push({
         ref,
-        data: { ...t, createdAt: FieldValue.serverTimestamp() },
+        data: {
+          ...t,
+          createdAt: FieldValue.serverTimestamp(),
+          deletedAt: null,
+          deletedBy: null,
+          totalUnits: 0, // set to the real count after units are written
+        },
       });
     }
     console.log(`\nWriting ${typeWrites.length} new equipmentTypes (${skippedTypes} skipped)...`);
@@ -196,9 +209,12 @@ async function main() {
   // ---- equipmentUnits ----
   console.log("");
   const existingCounts = new Map();
-  await scanCollection("equipmentUnits", ["typeName", "homeRoom"], (d) => {
+  const existingByTypeId = new Map(); // typeId -> units already in Firestore
+  await scanCollection("equipmentUnits", ["typeName", "homeRoom", "typeId"], (d) => {
     const key = unitKey({ typeName: d.get("typeName"), homeRoom: d.get("homeRoom") });
     existingCounts.set(key, (existingCounts.get(key) || 0) + 1);
+    const typeId = d.get("typeId");
+    existingByTypeId.set(typeId, (existingByTypeId.get(typeId) || 0) + 1);
   });
 
   // Group expected units by (typeName, homeRoom).
@@ -210,6 +226,7 @@ async function main() {
   }
 
   const unitWrites = [];
+  const writtenByTypeId = new Map(); // typeId -> units this run is adding
   let skippedUnits = 0;
   for (const [key, { sample, count }] of expectedByKey) {
     if (!typeIdByName.has(sample.typeName)) {
@@ -225,16 +242,31 @@ async function main() {
           `(${existing} existing${toWrite > 0 ? `, topping up ${toWrite}` : ""})`
       );
     }
+    const typeId = typeIdByName.get(sample.typeName);
     for (let i = 0; i < toWrite; i++) {
       unitWrites.push({
         ref: db.collection("equipmentUnits").doc(),
-        data: { ...sample, typeId: typeIdByName.get(sample.typeName) },
+        data: { ...sample, typeId },
       });
+    }
+    if (toWrite > 0) {
+      writtenByTypeId.set(typeId, (writtenByTypeId.get(typeId) || 0) + toWrite);
     }
   }
 
   console.log(`\nWriting ${unitWrites.length} new equipmentUnits (${skippedUnits} skipped)...`);
   await commitBatches("equipmentUnits", unitWrites);
+
+  // ---- equipmentTypes.totalUnits ----
+  // Runs only after every unit batch has committed, so a crash mid-import
+  // never leaves a total claiming units that don't exist; re-running the
+  // import (or the backfill script) recomputes it from the scan.
+  const totalWrites = [...writtenByTypeId].map(([typeId, written]) => ({
+    ref: db.collection("equipmentTypes").doc(typeId),
+    data: { totalUnits: (existingByTypeId.get(typeId) || 0) + written },
+  }));
+  console.log(`\nUpdating totalUnits on ${totalWrites.length} equipmentTypes...`);
+  await commitBatches("equipmentTypes", totalWrites, { update: true });
 
   console.log("\n" + "=".repeat(60));
   console.log("IMPORT SUMMARY" + (UNITS_ONLY ? " (--units-only)" : ""));
@@ -245,7 +277,8 @@ async function main() {
     console.log(`equipmentTypes written: ${typeWrites.length} (skipped ${skippedTypes})`);
   }
   console.log(`equipmentUnits written: ${unitWrites.length} (skipped ${skippedUnits})`);
-  console.log(`Total documents written: ${typeWrites.length + unitWrites.length}`);
+  console.log(`equipmentTypes totalUnits updated: ${totalWrites.length}`);
+  console.log(`Total documents written: ${typeWrites.length + unitWrites.length + totalWrites.length}`);
   console.log(`Errors (${errors.length}):`);
   errors.forEach((e) => console.log(`  - ${e}`));
   if (errors.length === 0) console.log("  (none)");

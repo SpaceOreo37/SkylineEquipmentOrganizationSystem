@@ -96,6 +96,10 @@ Equipment is modelled in two collections: one document per *type* of thing
 | `name`     | string | e.g. `"Bunsen Burner"`           |
 | `section`  | string | e.g. `"Chemistry"` — groups the inventory page |
 | `category` | string | optional sub-grouping            |
+| `createdAt`  | timestamp | set on import                  |
+| `totalUnits` | number    | count of `equipmentUnits` with this `typeId` — denormalised so pages never count totals. Anything that adds or removes units must keep it in sync |
+| `deletedAt`  | timestamp | `null` unless soft-deleted; pages hide types where this is set |
+| `deletedBy`  | string    | uid of whoever soft-deleted it, else `null` |
 
 ### `equipmentUnits` collection
 
@@ -127,6 +131,23 @@ One document per physical item.
 | `notes`              | string    |                                           |
 | `returnNotes`        | string    | `null` until returned                     |
 
+### `activityLog` collection
+
+Append-only audit trail. Entries are written with `logActivity(writer, …)`
+from `js/firestore.js`, which takes the caller's transaction or write batch
+so the entry commits atomically with the change it describes.
+
+| Field        | Type      | Notes                                         |
+|--------------|-----------|-----------------------------------------------|
+| `action`     | string    | `"<targetType>.<verb>"`: `checkout.created`, `checkout.partiallyReturned`, `checkout.returned` |
+| `actorUid`   | string    | who did it                                    |
+| `actorName`  | string    | denormalised for display                      |
+| `targetType` | string    | e.g. `"checkout"`                             |
+| `targetId`   | string    | doc ID of the target                          |
+| `targetName` | string    | denormalised for display                      |
+| `details`    | map       | action-specific (quantity, unitIds, …)        |
+| `createdAt`  | timestamp | `serverTimestamp()`                           |
+
 ### `users` collection
 
 Keyed by Firebase Auth uid. Created manually per teacher.
@@ -142,13 +163,30 @@ The project runs on Firestore's free Spark tier, so pages are written to
 spend as few document reads as possible:
 
 - Never `getDocs()` the whole `equipmentUnits` collection — use `count()`
-  aggregations (1 read each) for availability.
+  aggregations (1 read each) for availability. Totals are never counted at
+  all; they come from `equipmentTypes.totalUnits`.
 - Query `checkouts` filtered by `status`; fully-returned checkouts pile up
   forever and must never be loaded.
 - The dashboard runs **one** `onSnapshot` on active checkouts and splits it
   into "yours" and "department" in memory rather than issuing two queries.
 - The equipment type list and the teacher's profile are handed between pages
   through `sessionStorage`, not re-fetched.
+
+## Admin scripts
+
+Node scripts in `scripts/` use the Firebase Admin SDK (`npm install` first)
+and need a service-account key passed via `SERVICE_ACCOUNT_PATH`:
+
+```bash
+SERVICE_ACCOUNT_PATH=/path/to/key.json node scripts/import_to_firestore.js
+SERVICE_ACCOUNT_PATH=/path/to/key.json node scripts/verify_import.js
+SERVICE_ACCOUNT_PATH=/path/to/key.json node scripts/backfill_type_fields.js --dry-run
+```
+
+`backfill_type_fields.js` sets `deletedAt`/`deletedBy` (only where missing)
+and recomputes `totalUnits` on every type. It is idempotent: run it with
+`--dry-run` to see the plan, then without to apply; a second run writes
+nothing.
 
 ## Deploying to Vercel
 
