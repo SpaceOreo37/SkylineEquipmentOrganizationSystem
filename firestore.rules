@@ -1,8 +1,82 @@
 rules_version = '2';
+
+// Skyline EOS security rules. The repo and the Firebase web config are
+// public, so these rules are the only thing standing between the internet
+// and the data. Paste into Firebase console → Firestore Database → Rules.
+//
+// Anything not matched below is denied: Firestore rules deny by default,
+// and there is deliberately no catch-all /{document=**} match.
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if request.auth != null;
+
+    // Signed in AND has a users/{uid} profile doc. A valid Firebase Auth
+    // account alone is not enough — the profile doc is the department's
+    // allowlist. (Each exists() call is billed as one document read.)
+    function isMember() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // True once a doc has been soft-deleted. get() with a default avoids an
+    // error (= deny) on docs that predate the deletedAt field.
+    function isSoftDeleted() {
+      return resource.data.get('deletedAt', null) != null;
+    }
+
+    // ── users ── created/removed by an admin in the console, never the app.
+    match /users/{userId} {
+      allow read: if isMember();
+      allow update: if isMember()
+        && userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName'])
+        && request.resource.data.displayName is string;
+      // no create, no delete
+    }
+
+    // ── equipmentTypes ── hard delete only after a soft delete.
+    match /equipmentTypes/{typeId} {
+      allow read, create, update: if isMember();
+      allow delete: if isMember() && isSoftDeleted();
+    }
+
+    // ── equipmentUnits ──
+    match /equipmentUnits/{unitId} {
+      allow read, delete: if isMember();
+      allow create, update: if isMember()
+        && request.resource.data.status in ['available', 'checked-out'];
+    }
+
+    // ── checkouts ── you can only open a checkout in your own name.
+    match /checkouts/{checkoutId} {
+      allow read, update: if isMember();
+      allow create: if isMember()
+        && request.resource.data.teacherUid == request.auth.uid;
+      // no delete
+    }
+
+    // ── activityLog ── append-only, and only in your own name.
+    match /activityLog/{entryId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.actorUid == request.auth.uid;
+      // no update, no delete
+    }
+
+    // ── inventoryLog ── append-only audit log written by the inventory
+    // management feature (manage-inventory branch / PR #7). Same shape of
+    // rule as activityLog; its actor field is teacherUid.
+    match /inventoryLog/{entryId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.teacherUid == request.auth.uid;
+      // no update, no delete
+    }
+
+    // ── bundles ── hard delete only after a soft delete.
+    match /bundles/{bundleId} {
+      allow read, create, update: if isMember();
+      allow delete: if isMember() && isSoftDeleted();
     }
   }
 }
